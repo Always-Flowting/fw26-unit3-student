@@ -30,8 +30,10 @@ def inject_scenario_event() -> Tuple[Dict[str, AgentTelemetry], int]:
     """
     telemetry, pending_jobs = get_baseline_state()
 
-    # TODO (Group Implementation):
-    # Modify `telemetry` or `pending_jobs` for your group's assigned track.
+    # Example disruption for Track 3: Communication Decay
+    telemetry["robot-a0"].distance_m = 120.0
+    telemetry["robot-a0"].rssi_dbm = -91.0
+    telemetry["robot-a1"].distance_m = 60.0
 
     return telemetry, pending_jobs
 
