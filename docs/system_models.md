@@ -8,28 +8,148 @@
 ## 1. Architectural Model (CDK5 Section 2.3)
 
 ### 1.1 System Architecture Diagram
-> **[GROUP TODO]:** Insert your custom architectural diagram/illustration here (Mermaid diagram, SVG/PNG image in `docs/images/`, or ASCII architecture blueprint) showing:
-> - Communicating entities (`robot-a0`..`robot-a3`, Telemetry State Bus, E-CARGO GRA Solver, Kubernetes API Server / `etcd`)
-> - Indirect communication (asynchronous telemetry snapshots) vs. direct request-reply RPC (`PATCH` pod metadata)
-> - Logical/physical placement across simulated edge agents and centralized Kubernetes control plane
-
 ```mermaid
 flowchart TD
-    %% Replace or expand this starter diagram with your detailed architectural model
-    A0[Robot Pod a0] -->|Telemetry| BUS[Telemetry & State Bus]
-    A1[Robot Pod a1] -->|Telemetry| BUS
-    A2[Robot Pod a2] -->|Telemetry| BUS
-    A3[Robot Pod a3] -->|Telemetry| BUS
-    BUS -->|Q Matrix & L Bounds| SOLVER[E-CARGO GRA ILP Solver]
-    SOLVER -->|Optimal Matrix X| ORCH[Swarm Orchestrator]
-    ORCH -->|RPC PATCH ecargo.role| K8S[Kubernetes API Server]
+    subgraph Edge["Tier 1 - Simulated Edge Robot Fleet"]
+        A0["robot-a0"]
+        A1["robot-a1"]
+        A2["robot-a2"]
+        A3["robot-a3"]
+    end
+
+    subgraph Controller["Tier 2 - Centralized Python Controller"]
+        T["Telemetry State Bus"]
+        D["Track 3 Event Injection"]
+        J["Pending Cargo Jobs"]
+        S["Scenario Module"]
+        G["E-CARGO GRA Solver"]
+        O["Swarm Orchestrator"]
+
+        D -->|"Modify simulated telemetry"| T
+        T -->|"Agent telemetry snapshot"| S
+        J -->|"Mission demand"| S
+        S -->|"Q, L_min, L_max"| G
+        G -->|"Optimal assignment X"| O
+    end
+
+    subgraph K8s["Tier 3 - Kubernetes Control Plane"]
+        API["Kubernetes API Server"]
+        DB[("etcd")]
+        API <-->|"Cluster state"| DB
+    end
+
+    A0 -.-> T
+    A1 -.-> T
+    A2 -.-> T
+    A3 -.-> T
+
+    O -->|"HTTPS GET / PATCH"| API
+    API -->|"API response"| O
+    API -->|"Update pod role metadata"| Edge
+
+    classDef edge fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
+    classDef control fill:#f3e8ff,stroke:#9333ea,color:#581c87
+    classDef infra fill:#dcfce7,stroke:#16a34a,color:#14532d
+
+    class A0,A1,A2,A3 edge
+    class T,D,J,S,G,O control
+    class API,DB infra
 ```
 
 ### 1.2 Architectural Analysis
-> **[GROUP TODO]:** Provide your analysis covering:
-> 1. **Communicating Entities:** Roles and responsibilities of each component.
-> 2. **Communication Paradigms:** Contrast indirect communication vs. direct RPC calls.
-> 3. **Placement & Reconfiguration Transparency:** Explain how patching `ecargo.role` pod labels achieves dynamic role reassignment without container restarts.
+
+#### 1.2.1 Communicating Entities
+
+| Entity | Placement | Role and Implementation |
+| :--- | :--- | :--- |
+| **Robot agent pods** | Simulated edge tier | Four Kubernetes pods representing heterogeneous robots. Each has a unique identity and an `ecargo.role` label identifying its assigned responsibility. |
+| **Telemetry state bus** | Centralized Python process | `telemetry_bus.py` provides a snapshot of agent battery levels, LiDAR health, payload capacity, signal strength, distance, and pending cargo jobs. |
+| **Scenario module** | Centralized Python process | `group_scenario.py` evaluates telemetry to calculate agent qualification scores and role staffing requirements. It also simulates the Track 3 communication decay event. |
+| **E-CARGO GRA solver** | Centralized controller, locally invoked solver | `ecargo_gra_solver.py` uses integer linear programming to maximize overall swarm utility while satisfying role staffing constraints. |
+| **Swarm orchestrator** | Centralized Python process | `swarm_orchestrator.py` coordinates optimization, retrieves current pod roles, and applies necessary metadata changes through the Kubernetes API. |
+| **Kubernetes API server** | Kubernetes control plane | Provides a remote interface for retrieving and modifying Kubernetes resources. |
+| **etcd** | Kubernetes control plane | Provides persistent storage for Kubernetes cluster state, including pod metadata and assigned roles. |
+reconfiguration.
+
+**Indirect Communication — Telemetry Ingestion**
+
+Indirect communication uses an intermediary to separate information producers from consumers. This separation is through space and time uncoupling, where communicating entities do not necessarily need to know one another or operate simultaneously.
+
+```mermaid
+flowchart LR
+    A["Robot Agents"] -.->|"Telemetry updates"| B["Telemetry State Bus"]
+    B -->|"State snapshot"| C["Scenario Module"]
+    C -->|"Q and L"| D["GRA Solver"]
+```
+
+In the intended architecture, robot agents publish hardware and environmental measurements to the telemetry bus, allowing the controller to evaluate swarm conditions without directly requesting measurements from each robot. This resembles the publish-subscribe paradigm.
+
+**Direct Communication — Kubernetes Request-Reply**
+
+remote invocation is a two-way communication exchange in which a client invokes an operation on a remote server and receives a corresponding response.
+
+```mermaid
+sequenceDiagram
+    participant O as Swarm Orchestrator
+    participant A as Kubernetes API Server
+    participant E as etcd
+
+    O->>A: GET pod metadata
+    A-->>O: Current role
+
+    alt Current role differs from optimal role
+        O->>A: PATCH ecargo.role
+        A->>E: Persist updated metadata
+        E-->>A: Confirmation
+        A-->>O: Updated pod response
+    else Roles match
+        Note over O: No modification required
+    end
+```
+
+The orchestrator uses `read_namespaced_pod()` to retrieve each agent's current role and `patch_namespaced_pod()` to update its role when necessary. These operations provide an RPC-like abstraction through the Kubernetes Python client.
+
+Unlike indirect telemetry communication, these operations explicitly target a remote service and execute synchronously, with the orchestrator waiting for a response before proceeding.
+
+#### 1.2.3 Placement and Mapping
+
+placement is the mapping of logical entities onto physical distributed infrastructure. Tiered architectures further separate functionality into distinct responsibilities that can be deployed across different processes or physical nodes.
+
+The swarm architecture consists of three logical tiers.
+
+| Tier | Components | Responsibility |
+| :--- | :--- | :--- |
+| **Distributed edge tier** | Robot agent pods | Represents geographically distributed robots with independent hardware capabilities and operational responsibilities. |
+| **Centralized application tier** | Telemetry bus, scenario module, GRA solver, orchestrator | Evaluates global swarm conditions and determines optimal role assignments. |
+| **Kubernetes control plane** | API server and etcd | Manages and persists the operational configuration of the swarm. |
+
+In a physical deployment, robot agents would operate on separate devices connected through a wireless network. In the demonstration, the agents are represented by Kubernetes pods, while their physical characteristics are simulated through telemetry values.
+
+**Reconfiguration Transparency**
+
+Reconfiguration transparency is achieved by separating an agent's assigned role from its container implementation. The orchestrator modifies only the `ecargo.role` metadata label, leaving the pod specification and running container unchanged.
+
+```mermaid
+flowchart LR
+    subgraph Before["Before Reconfiguration"]
+        A["robot-a1"]
+        B["Role: precision-mapper"]
+        C["Running Container"]
+        A --- B
+        A --- C
+    end
+
+    subgraph After["After Reconfiguration"]
+        D["robot-a1"]
+        E["Role: signal-relay"]
+        F["Same Running Container"]
+        D --- E
+        D --- F
+    end
+
+    B -->|"Metadata PATCH"| E
+    C -.->|"No restart required"| F
+```
 
 ---
 
