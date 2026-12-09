@@ -156,10 +156,89 @@ flowchart LR
 ## 2. Fundamental Models (CDK5 Section 2.4)
 
 ### 2.1 Interaction Model
-> **[GROUP TODO]:** Add a sequence/timing diagram and analyze:
-> - Synchronous vs. asynchronous communication assumptions in your control loop
-> - Network latency bounds between edge robots and the Kubernetes control plane
-> - How clock drift/skew affects telemetry freshness and global state snapshots
+
+#### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant R as Robot Agents
+    participant T as Telemetry Bus
+    participant S as Scenario Module
+    participant G as GRA Solver
+    participant O as Swarm Orchestrator
+    participant K as Kubernetes API
+    participant E as etcd
+
+    loop Control Cycle
+        R--)T: Telemetry updates (conceptual)
+        O->>T: Request telemetry snapshot
+        T-->>O: Current swarm state
+        O->>S: Evaluate telemetry and mission demand
+        S-->>O: Qualification matrix Q and role bounds
+        O->>G: Solve role assignment
+        G-->>O: Optimal assignment X
+        O->>K: GET current pod roles
+        K-->>O: Current role metadata
+        alt Role assignment has changed
+            O->>K: PATCH ecargo.role
+            K->>E: Persist updated metadata
+            E-->>K: Confirmation
+            K-->>O: Updated pod response
+        else No role changes required
+            Note over O: Maintain current configuration
+        end
+        Note over R,K: Continue operation without container restart
+    end
+```
+
+#### Interaction Analysis
+
+The interaction model demonstrates how the components of the E-CARGO distributed robotic swarm communicate, exchange information, and coordinate role assignments. The control cycle begins with the collection of robot telemetry, followed by the evaluation of operational conditions, optimization of role assignments, and modification of Kubernetes pod metadata when necessary.
+
+##### Synchronous vs. Asynchronous Communication
+
+The system combines synchronous and asynchronous communication approaches. In the intended physical architecture, robot agents asynchronously provide telemetry information, including battery levels, signal strength, LiDAR health, payload capacity, and distance from the base. This allows individual robots to operate independently without waiting for the centralized controller to acknowledge every measurement.
+
+The telemetry bus acts as an intermediary between the robot agents and the centralized controller. The controller retrieves a snapshot of the available telemetry and uses the scenario module to calculate the qualification matrix and role staffing constraints. The GRA solver then determines the optimal role assignments.
+
+Communication between the swarm orchestrator and the Kubernetes API server is synchronous. The orchestrator issues GET requests to retrieve current pod roles and PATCH requests to modify role labels when necessary. It waits for the corresponding API responses before proceeding.
+
+This combination allows independent telemetry collection while maintaining coordinated decision-making and controlled updates to the swarm configuration. However, synchronous API operations may delay the control cycle if the Kubernetes API server becomes slow or unavailable.
+
+The current demonstration uses simulated telemetry rather than a physical asynchronous wireless communication network.
+
+##### Network Latency Bounds
+
+Network latency refers to the time required for information to travel between communicating components. In a physical deployment, communication latency between the edge robots and the centralized controller may vary depending on wireless signal strength, network congestion, physical distance, and environmental interference.
+
+In Track 3, robot-a0 experiences communication degradation as its signal strength falls below the predefined RSSI threshold. This could result in increased communication delays, packet loss, or an eventual network partition.
+
+The total response time of the system includes telemetry transmission, scenario evaluation, GRA optimization, Kubernetes API communication, and metadata persistence.
+
+The system cannot assume a guaranteed maximum network delay in an asynchronous wireless environment. Therefore, a strict upper latency bound cannot be established without additional timing assumptions and measurements. The current simulated implementation does not establish a verified end-to-end latency bound.
+
+A physical implementation could use request timeouts, retry mechanisms, telemetry expiration thresholds, and network monitoring to reduce the effects of unpredictable communication delays.
+
+##### Clock Drift, Clock Skew, and Telemetry Freshness
+
+Clock drift occurs when different device clocks progress at slightly different rates over time. Clock skew refers to the difference between the clock readings of two devices at a particular moment.
+
+In a distributed robotic swarm, independently operating robots may have clocks that are not perfectly synchronized. Consequently, telemetry measurements received by the controller may have been collected at different times.
+
+This creates a challenge when constructing a global state snapshot. A snapshot may contain recent information from one robot and outdated information from another. The resulting qualification matrix may therefore represent an inaccurate view of the current swarm conditions.
+
+For example, if robot-a0 experiences a sudden decrease in signal strength but the controller continues using an older telemetry measurement, the system may fail to activate the signal-relay role at the appropriate time.
+
+Potential solutions include synchronizing robot clocks using the Network Time Protocol (NTP), attaching timestamps and sequence numbers to telemetry messages, and rejecting measurements that exceed a predefined freshness threshold.
+
+These mechanisms would improve the reliability of the global state snapshot and reduce the likelihood of incorrect role assignments. They are recommended improvements for a physical deployment rather than verified features of the current simulation.
+
+##### Overall Evaluation
+
+The interaction model demonstrates a hybrid communication architecture that combines independent telemetry collection with centralized optimization and synchronous Kubernetes operations. This approach supports coordinated decision-making and dynamic role reconfiguration without requiring container restarts.
+
+However, the accuracy and responsiveness of the system depend on telemetry freshness, network reliability, solver execution time, and Kubernetes API availability. Addressing these limitations would improve the reliability and scalability of the system in a real-world distributed robotic environment.
+
 
 ### 2.2 Failure Model
  
